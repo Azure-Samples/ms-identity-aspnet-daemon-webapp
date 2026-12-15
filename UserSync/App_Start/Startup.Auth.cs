@@ -41,7 +41,7 @@ namespace UserSync
         public static string clientId = ConfigurationManager.AppSettings["ida:ClientId"];
         public static string clientSecret = ConfigurationManager.AppSettings["ida:ClientSecret"];
         private static string authority = "https://login.microsoftonline.com/common/v2.0";
-        public static string redirectUri = "https://localhost:44316/";
+        public static string redirectUri = ConfigurationManager.AppSettings["ida:RedirectUri"] ?? "https://localhost:44316/";
 
         private void ConfigureAuth(IAppBuilder app)
         {

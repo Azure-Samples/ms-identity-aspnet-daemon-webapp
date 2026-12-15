@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<job>
+  <script language="JScript" src="..\..\UserSync\Scripts\sync-users.js" />
+  <script language="JScript"><![CDATA[
+    var status, target, request;
+    var window = { location: { replace: function (url) { target = url; } } };
+    function $(selector) {
+        return { hide: function () { return this; }, show: function () { return this; } };
+    }
+    $.ajax = function (options) {
+        request = options.url;
+        return {
+            done: function () { return this; },
+            fail: function (callback) { callback({status: status}); }
+        };
+    };
+    status = 403;
+    syncUsersForTenant("mock-tenant");
+    if (request !== "/api/sync?tenantId=mock-tenant" || target !== "/Account/GrantPermissions") WScript.Quit(1);
+    status = 500;
+    target = null;
+    syncUsersForTenant("mock-tenant");
+    if (target !== null) WScript.Quit(1);
+    WScript.Quit(0);
+  ]]></script>
+</job>

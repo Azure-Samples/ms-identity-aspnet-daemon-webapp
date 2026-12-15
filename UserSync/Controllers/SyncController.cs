@@ -30,7 +30,6 @@ using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading.Tasks;
-using System.Web;
 using System.Web.Http;
 using UserSync.Models;
 using UserSync.Utils;
@@ -46,51 +45,50 @@ namespace UserSync.Controllers
 
         private static ConcurrentDictionary<string, List<MSGraphUser>> usersByTenant = new ConcurrentDictionary<string, List<MSGraphUser>>();
 
+        private static readonly HttpClient GraphClient = new HttpClient();
+
+        private readonly IMsalHttpClientFactory tokenTransport;
+        private readonly HttpClient graphTransport;
+
+        public SyncController() : this(null, GraphClient) { }
+
+        protected SyncController(IMsalHttpClientFactory tokenTransport, HttpClient graphTransport)
+        {
+            this.tokenTransport = tokenTransport;
+            this.graphTransport = graphTransport;
+        }
+
         [Authorize]
         public async Task GetAsync(string tenantId)
         {
-            // Get a token for the Microsoft Graph. If this line throws an exception for any reason, we'll just let the exception be returned as a 500 response
-            // to the caller, and show a generic error message to the user.
-
-            IConfidentialClientApplication daemonClient;
-            daemonClient = ConfidentialClientApplicationBuilder.Create(Startup.clientId)
+            var builder = ConfidentialClientApplicationBuilder.Create(Startup.clientId)
                 .WithAuthority(string.Format(AuthorityFormat, tenantId))
                 .WithRedirectUri(Startup.redirectUri)
-                .WithClientSecret(Startup.clientSecret)
-                .Build();
+                .WithClientSecret(Startup.clientSecret);
+            if (tokenTransport != null)
+                builder = builder.WithHttpClientFactory(tokenTransport);
+            var daemonClient = builder.Build();
 
-            var serializedAppTokenCache = new MSALAppTokenMemoryCache(daemonClient.AppTokenCache);
-            var serializedUserTokenCache = new MSALUserTokenMemoryCache(daemonClient.UserTokenCache);
-
-            AuthenticationResult authResult = await daemonClient.AcquireTokenForClient(new[] { MSGraphScope })
+            var appCache = new MSALAppTokenMemoryCache(daemonClient.AppTokenCache);
+            new MSALUserTokenMemoryCache(daemonClient.UserTokenCache);
+            var result = await daemonClient.AcquireTokenForClient(new[] { MSGraphScope })
                 .ExecuteAsync();
-
-            // Query for list of users in the tenant
-            HttpClient client = new HttpClient();
-            HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, MSGraphQuery);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authResult.AccessToken);
-            HttpResponseMessage response = await client.SendAsync(request);
-
-            // If the token we used was insufficient to make the query, drop the token from the cache. The Users page of the website will show a message to the user instructing them to grant
-            // permissions to the app (see User/Index.cshtml).
-            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            using (var request = new HttpRequestMessage(HttpMethod.Get, MSGraphQuery))
             {
-                // Here, we should clear MSAL's app token cache to ensure that on a subsequent call to SyncController, MSAL does not return the same access token that resulted in this 403.
-                // By clearing the cache, MSAL will be forced to retrieve a new access token from AAD, which will contain the most up-to-date set of permissions granted to the app. Since MSAL
-                // currently does not provide a way to clear the app token cache, we have commented this line out. Thankfully, since this app uses the default in-memory app token cache, the app still
-                // works correctly, since the in-memory cache is not persistent across calls to SyncController anyway. If you build a persistent app token cache for MSAL, you should make sure to clear
-                // it at this point in the code.
-                serializedAppTokenCache.Clear(Startup.clientId);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", result.AccessToken);
+                using (var response = await graphTransport.SendAsync(request))
+                {
+                    if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                        appCache.Clear(Startup.clientId);
+                    if (!response.IsSuccessStatusCode)
+                        throw new HttpResponseException(response.StatusCode);
+
+                    // This sample stores only the first page.
+                    string json = await response.Content.ReadAsStringAsync();
+                    usersByTenant[tenantId] = JsonConvert.DeserializeObject<MsGraphUserListResponse>(json).value;
+                }
             }
-
-            if (!response.IsSuccessStatusCode)
-                throw new HttpResponseException(response.StatusCode);
-
-            // Record users in the data store (note that this only records the first page of users)
-            string json = await response.Content.ReadAsStringAsync();
-            MsGraphUserListResponse users = JsonConvert.DeserializeObject<MsGraphUserListResponse>(json);
-            usersByTenant[tenantId] = users.value;
         }
 
         public static List<MSGraphUser> GetUsersForTenant(string tenantId)

@@ -264,3 +264,5 @@ For more information about the underlying protocol:
 - [Microsoft identity platform and the OAuth 2.0 client credentials flow](https://docs.microsoft.com/en-us/azure/active-directory/develop/v2-oauth2-client-creds-grant-flow)
 
 For a simpler multi-tenant console daemon application, see [active-directory-dotnetcore-daemon-v2](https://github.com/Azure-Samples/active-directory-dotnetcore-daemon-v2)
+
+For contributor build, test, and dependency-update procedures, see [UserSync maintenance](docs/maintenance-harness.md).

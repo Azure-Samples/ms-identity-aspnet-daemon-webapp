@@ -1,0 +1,89 @@
+# Install in a separately permissioned Azure Repos control repository per docs/lab.md.
+# Never create a secret-enabled pipeline with the sample (or its forks) as "self".
+trigger: none
+pr: none
+parameters:
+  - name: prNumber
+    type: number
+    default: 0
+  - name: headSha
+    type: string
+    default: 'REQUIRED'
+variables:
+  - name: sampleRepository
+    value: Azure-Samples/ms-identity-aspnet-daemon-webapp
+    readonly: true
+stages:
+  - stage: Admission
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: Pending
+        pool: { vmImage: windows-2022 }
+        variables:
+          - group: usersync-status-only
+        steps:
+          - checkout: self
+            clean: true
+            persistCredentials: false
+          - pwsh: node .\build\live\github.cjs pending
+            env:
+              LAB_REPO: $(sampleRepository)
+              LAB_PR: ${{ parameters.prNumber }}
+              LAB_SHA: ${{ parameters.headSha }}
+              STATUS_APP_ID: $(status-app-id)
+              STATUS_KEY: $(status-app-key)
+  - stage: Live
+    dependsOn: Admission
+    condition: eq(dependencies.Admission.result, 'Succeeded')
+    jobs:
+      - deployment: Browser
+        timeoutInMinutes: 10
+        environment: usersync-reviewed-lab
+        pool: usersync-ephemeral-browser
+        workspace: { clean: all }
+        variables:
+          - group: usersync-browser-only
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                  clean: true
+                  persistCredentials: false
+                - pwsh: node .\build\live\browser.cjs
+                  env:
+                    LAB_REPO: $(sampleRepository)
+                    LAB_PR: ${{ parameters.prNumber }}
+                    LAB_SHA: ${{ parameters.headSha }}
+                    LAB_ORIGIN: $(lab-origin)
+                    LAB_TENANT: $(lab-tenant-id)
+                    LAB_CLIENT: $(lab-client-id)
+                    LAB_RESULTS: $(Build.ArtifactStagingDirectory)\live
+                    DEBUG: ''
+                - publish: $(Build.ArtifactStagingDirectory)\live\results.json
+                  artifact: live-results
+                  condition: always()
+  - stage: Report
+    dependsOn: [Admission, Live]
+    condition: and(always(), eq(dependencies.Admission.result, 'Succeeded'))
+    variables:
+      liveResult: $[ dependencies.Live.result ]
+    jobs:
+      - job: TerminalStatus
+        condition: always()
+        pool: { vmImage: windows-2022 }
+        variables:
+          - group: usersync-status-only
+        steps:
+          - checkout: self
+            clean: true
+            persistCredentials: false
+          - pwsh: node .\build\live\github.cjs final
+            env:
+              LAB_REPO: $(sampleRepository)
+              LAB_PR: ${{ parameters.prNumber }}
+              LAB_SHA: ${{ parameters.headSha }}
+              LAB_RESULT: $(liveResult)
+              STATUS_APP_ID: $(status-app-id)
+              STATUS_KEY: $(status-app-key)
