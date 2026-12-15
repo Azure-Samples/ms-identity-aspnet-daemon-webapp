@@ -8,3 +8,6 @@
 /UserSync/UserSync.csproj.user
 /UserSync/obj/
 /MigrationBackup
+/artifacts/sample/
+/build/offline/bin/
+/build/offline/obj/

@@ -46,32 +46,5 @@
 
 </center>
 
-<script>
-    function syncUsersForTenant(tenantId) {
-        $spinner = $(".spinner");
-        $spinner.show();
-        $error = $(".text-danger");
-        $error.hide();
-        $success = $(".success");
-        $success.hide();
-
-        $.ajax({
-            url: "/api/sync?tenantId=" + tenantId
-        }).done(function (data) {
-            $spinner.hide("slow");
-            $success.fadeIn().delay(1000).queue(function () { location.reload(); })
-        }).fail(function (data) {
-
-            // If we got a 403, the user needs to grant our app permissions.
-            if (data.status == 403) {
-                window.location.replace("/Account/GrantPermissions");
-                return;
-            }
-
-            // If we got any other error, show a generic message to the user.
-            $error.show();
-            $spinner.hide();
-        })
-    }
-</script>
+<script src="@Url.Content("~/Scripts/sync-users.js")"></script>
 

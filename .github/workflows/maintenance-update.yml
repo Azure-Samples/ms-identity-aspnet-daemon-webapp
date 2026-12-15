@@ -1,0 +1,122 @@
+name: UserSync dependency maintenance
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [upstream, fork-test]
+        required: true
+      package:
+        type: choice
+        options:
+          - Microsoft.Identity.Client
+          - Microsoft.IdentityModel.Protocols.OpenIdConnect
+          - Microsoft.IdentityModel.Tokens.Saml
+          - Microsoft.Owin.Security.ActiveDirectory
+          - Microsoft.Owin.Security.Cookies
+          - Microsoft.Owin.Security.OpenIdConnect
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: usersync-maintenance
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode }}
+  PACKAGE: ${{ inputs.package }}
+
+jobs:
+  plan:
+    if: github.ref_name == github.event.repository.default_branch && github.ref == 'refs/heads/main' && ((github.repository == 'Azure-Samples/ms-identity-aspnet-daemon-webapp' && inputs.mode == 'upstream') || (github.repository == 'hossnrabbit/ms-identity-aspnet-daemon-webapp' && github.event.repository.fork && inputs.mode == 'fork-test'))
+    runs-on: windows-2022
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+      version: ${{ steps.plan.outputs.version }}
+      evidence: ${{ steps.plan.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - id: plan
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: .\maintenance\Run.ps1 plan
+      - if: failure()
+        run: '"BLOCKED: inspect planner diagnostics; no candidate authorized." >> $env:GITHUB_STEP_SUMMARY'
+  validate:
+    needs: plan
+    if: needs.plan.outputs.decision == 'update'
+    runs-on: windows-2022
+    outputs:
+      blob: ${{ steps.candidate.outputs.blob }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: .\maintenance\Test-Harness.ps1
+      - id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          EVIDENCE: ${{ needs.plan.outputs.evidence }}
+        run: .\maintenance\Run.ps1 candidate
+      - name: Build and exercise the candidate
+        shell: powershell
+        run: .\build\Test-Sample.ps1
+      - name: Preserve sanitized scenario results
+        if: always() && steps.candidate.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-scenarios
+          path: artifacts/sample/results.json
+          if-no-files-found: error
+      - name: Confirm tested manifest still matches the candidate
+        env: {EXPECTED: "${{ steps.candidate.outputs.blob }}"}
+        run: |
+          $changed = @(git diff HEAD --name-only)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne 'UserSync/UserSync.csproj') { throw 'Build modified tracked files' }
+          $blob = git hash-object --path=UserSync/UserSync.csproj UserSync/UserSync.csproj
+          if ($LASTEXITCODE -ne 0 -or $blob -cne $env:EXPECTED) { throw 'Tested manifest mismatch' }
+  publish:
+    needs: [plan, validate]
+    runs-on: windows-2022
+    environment: maintenance-publisher
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # Only the trusted dispatch SHA. No candidate checkout, artifact, or build.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATED_BLOB: ${{ needs.validate.outputs.blob }}
+        run: .\maintenance\Run.ps1 prepare
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: .\maintenance\Run.ps1 recheck
+      - name: Create branch and PR only in this repository
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          FORK_APP_SLUG: ${{ vars.MAINTENANCE_FORK_APP_SLUG }}
+          EVIDENCE: ${{ needs.plan.outputs.evidence }}
+        run: |
+          $expected = 'id4s-sample-maintenance-automation'
+          if ($env:MODE -ceq 'fork-test') {
+            if (!$env:FORK_APP_SLUG -or $env:FORK_APP_SLUG -eq $expected) { throw 'Separate fork-only App required' }
+            $expected = $env:FORK_APP_SLUG
+          }
+          if ($env:APP_SLUG -cne $expected) { throw 'Unexpected App installation' }
+          $branch = "maintenance/$env:PACKAGE-$env:VERSION-$env:GITHUB_RUN_ID"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push "--force-with-lease=refs/heads/${branch}:" $url "HEAD:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'Branch creation failed' }
+          gh pr create --repo $env:GITHUB_REPOSITORY --base main --head $branch --title "Update $env:PACKAGE to $env:VERSION" --body "Validated on $env:GITHUB_SHA. Source and compatibility evidence: $env:EVIDENCE. Requires human review."
+          if ($LASTEXITCODE -ne 0) { throw "PR creation failed; inspect $branch before retrying" }
